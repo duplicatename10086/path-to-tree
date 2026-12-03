@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>路径转结构树 · Path List → Markdown Tree</title>
+<style>
+  :root{
+    --bg:#0f1117; --panel:#171a23; --code:#0b0d12; --border:#2a2f3d;
+    --text:#e6e8ee; --muted:#8b93a7; --brand:#6ea8fe; --brand2:#7ee0c2;
+    --ok:#7ee0a0; --danger:#ff7a7a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased}
+  header{padding:18px 16px 8px;border-bottom:1px solid var(--border)}
+  h1{font-size:18px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+  h1 .logo{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,var(--brand),var(--brand2))}
+  .sub{color:var(--muted);font-size:12.5px;margin:0}
+  main{padding:14px 16px 60px;max-width:1100px;margin:0 auto}
+  .grid{display:grid;grid-template-columns:1fr;gap:14px}
+  @media(min-width:860px){.grid{grid-template-columns:1fr 1fr}}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 12px 10px}
+  .card h2{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:600;letter-spacing:.3px;text-transform:uppercase}
+  textarea,input{width:100%;background:var(--code);color:var(--text);border:1px solid var(--border);
+      border-radius:8px;padding:9px 10px;font-size:14px;font-family:inherit;outline:none}
+  textarea{min-height:210px;resize:vertical;line-height:1.55}
+  textarea:focus,input:focus{border-color:var(--brand)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  button{cursor:pointer;border:1px solid var(--border);background:#1e222d;color:var(--text);
+        padding:8px 12px;border-radius:8px;font-size:13px;transition:.15s}
+  button:hover{border-color:var(--brand)}
+  button.primary{background:linear-gradient(135deg,var(--brand),#5b8fd6);color:#0b0d12;font-weight:600;border:none}
+  button.ghost{background:transparent}
+  .opts{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:8px;align-items:center}
+  .opts label{display:flex;align-items:center;gap:5px;cursor:pointer}
+  .kbd{font-family:monospace;background:#1e222d;padding:1px 5px;border-radius:4px;font-size:11px;border:1px solid var(--border)}
+  pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:12px;
+      overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;
+      line-height:1.5;min-height:210px;margin:0;white-space:pre}
+  .status{font-size:12px;color:var(--muted);margin-top:6px;min-height:16px}
+  .status.ok{color:var(--ok)} .status.err{color:var(--danger)}
+  .hint{font-size:11.5px;color:var(--muted);margin-top:8px}
+  .foot{text-align:center;color:var(--muted);font-size:11px;margin-top:24px}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="logo"></span>路径转结构树</h1>
+  <p class="sub">粘贴路径列表（<span class="kbd">git ls-files</span> / <span class="kbd">find</span> / <span class="kbd">dir /s /b</span>）→ Markdown 结构树代码块，纯本地，无网络请求。</p>
+</header>
+
+<main>
+  <div class="grid">
+    <div class="card">
+      <h2>① 粘贴路径</h2>
+      <textarea id="input" spellcheck="false" placeholder="每行一个路径，例如：&#10;src/components/Button.tsx&#10;src/components/Modal.tsx&#10;src/lib/utils.ts&#10;src/index.ts&#10;package.json&#10;README.md"></textarea>
+      <div class="opts">
+        <label>根节点名 <input type="text" id="rootName" style="width:110px;padding:3px 6px" value="project"></label>
+        <label><input type="checkbox" id="dirsFirst" checked> 文件夹在前</label>
+      </div>
+      <div class="row">
+        <button class="primary" id="btnGen">生成结构树</button>
+        <button class="ghost" id="btnClear">清空</button>
+      </div>
+      <div class="status" id="localStatus"></div>
+    </div>
+
+    <div class="card">
+      <h2>② 输出（Markdown 代码块）</h2>
+      <pre id="output">// 点「生成结构树」后，这里出现 ```text 代码块</pre>
+      <div class="row">
+        <button class="primary" id="btnCopy">复制 Markdown</button>
+      </div>
+      <div class="status" id="copyStatus"></div>
+      <p class="hint">复制后粘进 Cursor / Claude Code / 元宝编程模式，agent 就能照着建目录。</p>
+    </div>
+  </div>
+
+  <div class="foot">纯本地单文件 · 无任何网络请求 · Path → Tree</div>
+</main>
+
+<script>
+(function(){
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const input=$("input"), output=$("output"), rootName=$("rootName");
+  const dirsFirst=$("dirsFirst");
+  const localStatus=$("localStatus"), copyStatus=$("copyStatus");
+
+  function node(name,isDir){ return {name:name,isDir:!!isDir,children:[]}; }
+
+  /* 路径列表 → 树（自动适配各种来源格式） */
+  function parsePaths(text){
+    const lines = text.split(/\r?\n/);
+    const root = node((rootName.value.trim()||"project"), true);
+    let count=0;
+    for(let raw of lines){
+      let p = raw.trim();
+      if(!p) continue;
+      // 去掉 markdown 围栏行
+      if(/^```/.test(p)) continue;
+      p = p.replace(/^["']|["']$/g,"")
+           .replace(/^[│|├└─\+`\s]+/,"")            // 树形连接符 + 前导缩进
+           .replace(/[📁📂🗁🗀]\s*/g,"")            // 文件夹 emoji
+           .replace(/^[A-Za-z]:[\\\/]?/,"")          // 盘符 C: / C:\
+           .replace(/^\d+\s+\S+\s+\S+\s+\S+\s+/,"")  // ls -l 之类前缀
+           .replace(/\s+\[\d+m\]$/,"")               // tree 的 [123m] 尾缀
+           .trim();
+      if(!p) continue;
+      // 只跳过整行注释；含路径的 // 视为文件名不处理
+      if(/^[#/]{1,2}\s/.test(p)) continue;
+      const parts = p.split(/[\/\\]+/).filter(Boolean);
+      if(!parts.length) continue;
+      const isFolder = /\/$/.test(p) || /[\\\/]$/.test(raw.trim());
+      let cur = root;
+      for(let i=0;i<parts.length;i++){
+        const last = i===parts.length-1;
+        const name = parts[i].replace(/\/$/,"").trim();
+        if(!name) continue;
+        const asDir = !last || isFolder || !name.includes(".");
+        let child = cur.children.find(c=>c.name===name);
+        if(!child){ child = node(name, asDir); cur.children.push(child); }
+        if(asDir) child.isDir = true;
+        if(last && !asDir) child.isDir = false;
+        cur = child;
+      }
+      count++;
+    }
+    return {root, count};
+  }
+
+  function sortKids(children){
+    if(!dirsFirst.checked) return children.slice().sort((a,b)=>a.name.localeCompare(b.name,"zh-Hans-CN-u-co-pinyin"));
+    return children.slice().sort((a,b)=> a.isDir!==b.isDir ? (a.isDir?-1:1) : a.name.localeCompare(b.name,"zh-Hans-CN-u-co-pinyin"));
+  }
+
+  function render(n,prefix,isLast,isRoot){
+    let s="";
+    if(isRoot){
+      s += (n.isDir? n.name+"/" : n.name) + "\n";
+    }else{
+      const conn = isLast ? "└── " : "├── ";
+      s += prefix + conn + (n.isDir ? n.name+"/" : n.name) + "\n";
+    }
+    const kids = sortKids(n.children||[]);
+    for(let i=0;i<kids.length;i++){
+      const last = i===kids.length-1;
+      const ext = isRoot ? "" : (isLast ? "    " : "│   ");
+      s += render(kids[i], prefix+ext, last, false);
+    }
+    return s;
+  }
+
+  function countDirs(n){ let d=(n.isDir&&n.children.length)?1:0; for(const c of n.children||[]) d+=countDirs(c); return d; }
+
+  async function copy(txt){
+    try{ await navigator.clipboard.writeText(txt); return true; }
+    catch(e){
+      const ta=document.createElement("textarea"); ta.value=txt;
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand("copy"); document.body.removeChild(ta); return true; }
+      catch(_){ document.body.removeChild(ta); return false; }
+    }
+  }
+
+  let lastMd="";
+  async function generate(){
+    const text=input.value.trim();
+    if(!text){ output.textContent="// 先粘贴路径～"; localStatus.textContent=""; copyStatus.textContent=""; return; }
+    const {root,count} = parsePaths(text);
+    if(!root.children.length){ output.textContent="// 没解析出有效路径，检查格式"; localStatus.className="status err"; localStatus.textContent="✗ 0 条路径"; copyStatus.textContent=""; return; }
+    const tree = render(root,"",true,true);
+    const md = "```text\n"+tree+"```";
+    output.textContent = md;
+    lastMd = md;
+    localStatus.className="status ok";
+    localStatus.textContent="✓ "+count+" 条路径 · "+countDirs(root)+" 个目录";
+  }
+
+  $("btnCopy").onclick=async()=>{
+    if(!lastMd){ copyStatus.className="status err"; copyStatus.textContent="✗ 先生成结构树"; return; }
+    const ok=await copy(lastMd);
+    copyStatus.className="status "+(ok?"ok":"err");
+    copyStatus.textContent=ok?"✓ 已复制 Markdown":"✗ 复制失败，请手动选中";
+  };
+
+  $("btnGen").onclick=generate;
+  $("btnClear").onclick=()=>{ input.value=""; output.textContent="// 已清空"; lastMd=""; localStatus.textContent=""; copyStatus.textContent=""; };
+  dirsFirst.addEventListener("change",()=>{ if(input.value.trim()) generate(); });
+  input.addEventListener("keydown",e=>{ if((e.metaKey||e.ctrlKey)&&e.key==="Enter") generate(); });
+})();
+</script>
+</body>
+</html>
